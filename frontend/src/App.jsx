@@ -3,7 +3,7 @@ import { useState } from "react";
 import "./App.css";
 
 import Sidebar from "./components/Sidebar";
-import Topbar from "./components/topbar";
+import Topbar from "./components/topbar.jsx";
 
 import Overview from "./pages/Overview";
 import DataProfiling from "./pages/DataProfiling";
