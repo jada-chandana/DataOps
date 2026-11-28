@@ -1,7 +1,7 @@
 
 import {
-  isMissing,
   inferColumnType,
+  isMissing,
   matchesExpectedType,
   detectValueType,
 } from "../utils/typeDetection.js";
@@ -13,10 +13,8 @@ function normalizeForComparison(value) {
 function parseNumericValue(value) {
   let text = String(value ?? "").trim();
 
-  // Remove common currency symbols and grouping commas.
   text = text.replace(/[₹$€£,]/g, "");
 
-  // Convert accounting-style negatives, e.g. (1200).
   if (/^\(.*\)$/.test(text)) {
     text = `-${text.slice(1, -1)}`;
   }
@@ -53,7 +51,9 @@ function findOutliers(values) {
       rowNumber: index + 2,
     }))
     .filter(
-      (entry) => !isMissing(entry.value) && Number.isFinite(entry.number)
+      (entry) =>
+        !isMissing(entry.value) &&
+        Number.isFinite(entry.number)
     );
 
   const sorted = numericEntries
@@ -87,9 +87,13 @@ function findOutliers(values) {
   return numericEntries
     .filter(
       (entry) =>
-        entry.number < lowerBound || entry.number > upperBound
+        entry.number < lowerBound ||
+        entry.number > upperBound
     )
-    .map(({ rowNumber, value }) => ({ rowNumber, value }));
+    .map(({ rowNumber, value }) => ({
+      rowNumber,
+      value,
+    }));
 }
 
 function getDuplicateHeaders(headers) {
@@ -97,7 +101,11 @@ function getDuplicateHeaders(headers) {
 
   for (const header of headers) {
     const normalized = String(header).trim().toLowerCase();
-    counts.set(normalized, (counts.get(normalized) || 0) + 1);
+
+    counts.set(
+      normalized,
+      (counts.get(normalized) || 0) + 1
+    );
   }
 
   const seen = new Set();
@@ -119,9 +127,16 @@ export function validateDataset(headers, records) {
   const duplicateHeaders = getDuplicateHeaders(headers);
   const columnResults = [];
 
-  for (let columnIndex = 0; columnIndex < headers.length; columnIndex++) {
+  for (
+    let columnIndex = 0;
+    columnIndex < headers.length;
+    columnIndex++
+  ) {
     const columnName = headers[columnIndex];
-    const values = records.map((row) => row[columnIndex] ?? "");
+
+    const values = records.map(
+      (row) => row[columnIndex] ?? ""
+    );
 
     const missingRows = [];
 
@@ -131,8 +146,21 @@ export function validateDataset(headers, records) {
       }
     });
 
-    const nonMissingValues = values.filter((value) => !isMissing(value));
-    const inferredType = inferColumnType(values);
+    const nonMissingValues = values.filter(
+      (value) => !isMissing(value)
+    );
+
+    const inferredType = inferColumnType(
+      values,
+      columnName
+    );
+
+    const identifierPattern =
+      /(^id$|_id$|_code$|_key$|_uuid$|_identifier$)/i;
+
+    const isIdentifier = identifierPattern.test(
+      columnName.trim()
+    );
 
     const typeIssues = values
       .map((value, index) => ({
@@ -141,6 +169,10 @@ export function validateDataset(headers, records) {
       }))
       .filter(({ value }) => {
         if (isMissing(value) || inferredType === "empty") {
+          return false;
+        }
+
+        if (isIdentifier) {
           return false;
         }
 
@@ -153,22 +185,30 @@ export function validateDataset(headers, records) {
         expectedType: inferredType,
       }));
 
-    const normalizedValues = nonMissingValues.map(normalizeForComparison);
-    const uniqueValues = new Set(normalizedValues);
+    const normalizedValues = nonMissingValues.map(
+      normalizeForComparison
+    );
 
+    const uniqueValues = new Set(normalizedValues);
     const frequency = new Map();
 
     for (const value of normalizedValues) {
-      frequency.set(value, (frequency.get(value) || 0) + 1);
+      frequency.set(
+        value,
+        (frequency.get(value) || 0) + 1
+      );
     }
 
-    const duplicateValueCount = [...frequency.values()].reduce(
+    const duplicateValueCount = [
+      ...frequency.values(),
+    ].reduce(
       (sum, count) => sum + Math.max(0, count - 1),
       0
     );
 
     const outliers =
-      inferredType === "integer" || inferredType === "number"
+      inferredType === "integer" ||
+      inferredType === "number"
         ? findOutliers(values)
         : [];
 
@@ -196,7 +236,10 @@ export function validateDataset(headers, records) {
 
   const completenessPercentage = totalCells
     ? Number(
-        (((totalCells - totalMissingValues) / totalCells) * 100).toFixed(2)
+        (
+          ((totalCells - totalMissingValues) / totalCells) *
+          100
+        ).toFixed(2)
       )
     : 100;
 

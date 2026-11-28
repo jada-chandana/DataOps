@@ -1,14 +1,10 @@
-
 import express from "express";
 import multer from "multer";
 import { parse } from "csv-parse/sync";
-
 const router = express.Router();
-
 // ==========================================
 // FILE UPLOAD CONFIGURATION
 // ==========================================
-
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
@@ -21,11 +17,9 @@ const upload = multer({
     }
   },
 });
-
 // ==========================================
 // 1. EXPECTED DATA TYPE
 // ==========================================
-
 function getExpectedType(columnName) {
   const name = columnName.toLowerCase();
 
@@ -81,7 +75,6 @@ function getActualType(value) {
 
 function isMissingValue(value) {
   const v = String(value ?? "").trim().toLowerCase();
-
   return [
     "",
     "n/a",
@@ -132,15 +125,12 @@ function isTypeCompatible(expected, actual) {
 
 function isValidDate(value) {
   const v = String(value ?? "").trim();
-
   let year;
   let month;
   let day;
   let match;
-
   // Format: YYYY-MM-DD
   match = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-
   if (match) {
     [, year, month, day] = match;
   } else {
@@ -422,7 +412,6 @@ router.post("/profile", upload.single("file"), (req, res) => {
 // 8. ROW COUNT AND SCHEMA RECONCILIATION
 // POST /reconcile
 // ==========================================
-
 router.post(
   "/reconcile",
   upload.fields([
@@ -535,8 +524,6 @@ router.post(
 // POST /reconcile-records
 // ==========================================
 
-
-
 router.post(
   "/reconcile-records",
   upload.fields([
@@ -632,188 +619,333 @@ router.post(
       }
 
       // STEP 6: Check for suitable ID-like unique columns
-      const isUniqueColumn = (rows, column) => {
-        const seen = new Set();
+      
+    // STEP 6: Detect a suitable ID-like key
 
-        for (const row of rows) {
-          const value = row[column];
+    const isUniqueColumn = (rows, column) => {
+      const seen = new Set();
 
-          if (!value || seen.has(value)) {
-            return false;
-          }
+      for (const row of rows) {
+        const value = String(row[column] ?? "").trim();
 
-          seen.add(value);
-        }
+        if (!value || seen.has(value)) return false;
 
-        return true;
-      };
+        seen.add(value);
+      }
 
-      const getKeyPriority = (column) => {
-        const normalized = column
-          .toLowerCase()
-          .replace(/[^a-z0-9]/g, "");
+      return true;
+    };
 
-        const preferredNames = [
-          "id",
-          "employeeid",
-          "customerid",
-          "orderid",
-          "productid",
-          "bookingid",
-          "transactionid",
-        ];
+    const hasNonEmptyKeys = (rows, column) =>
+      rows.every((row) => String(row[column] ?? "").trim() !== "");
 
-        if (preferredNames.includes(normalized)) return 3;
-        if (normalized.endsWith("id")) return 2;
+    const getKeyPriority = (column) => {
+      const normalized = column.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-        return 1;
-      };
+      const preferredNames = [
+        "id",
+        "employeeid",
+        "customerid",
+        "orderid",
+        "productid",
+        "bookingid",
+        "transactionid",
+      ];
 
-      const validKeyColumns = commonColumns.filter(
-        (column) =>
-          getKeyPriority(column) >= 2 &&
-          isUniqueColumn(sourceData, column) &&
-          isUniqueColumn(targetData, column)
-      );
+      if (preferredNames.includes(normalized)) return 3;
+      if (normalized.endsWith("id")) return 2;
 
-      const sortedCandidates = [...validKeyColumns].sort(
-        (a, b) => getKeyPriority(b) - getKeyPriority(a)
-      );
+      return 1;
+    };
 
-      // Use a key only when one clear ID-like candidate exists.
-      const highestPriority = sortedCandidates.length
-        ? getKeyPriority(sortedCandidates[0])
-        : 0;
+    const keyCandidates = commonColumns
+      .filter((column) => getKeyPriority(column) >= 2)
+      .sort((a, b) => getKeyPriority(b) - getKeyPriority(a));
 
-      const topCandidates = sortedCandidates.filter(
-        (column) => getKeyPriority(column) === highestPriority
-      );
+    const uniqueCandidates = keyCandidates.filter(
+      (column) =>
+        isUniqueColumn(sourceData, column) &&
+        isUniqueColumn(targetData, column)
+    );
 
-      const useKey = topCandidates.length === 1;
-      const keyColumn = useKey ? topCandidates[0] : null;
+    const uniquePriority = uniqueCandidates.length
+      ? getKeyPriority(uniqueCandidates[0])
+      : 0;
 
-      // STEP 7: Prepare result collections
-      const matchedRecords = [];
-      const missingInTarget = [];
-      const extraInTarget = [];
-      const mismatchedRecords = [];
+    const topUniqueCandidates = uniqueCandidates.filter(
+      (column) => getKeyPriority(column) === uniquePriority
+    );
 
-      let matchedCount = 0;
+    const useKey = topUniqueCandidates.length === 1;
+    const keyColumn = useKey ? topUniqueCandidates[0] : null;
 
-      // ==========================================
-      // MODE A: KEY-BASED RECONCILIATION
-      // ==========================================
+    // Duplicate-key fallback: only select a clear ID-like candidate
+    // that contains duplicate values in at least one dataset.
 
-      if (useKey) {
-        const sourceMap = new Map(
-          sourceData.map((row) => [row[keyColumn], row])
-        );
+    const duplicateCandidates = keyCandidates.filter(
+      (column) =>
+        hasNonEmptyKeys(sourceData, column) &&
+        hasNonEmptyKeys(targetData, column) &&
+        (
+          !isUniqueColumn(sourceData, column) ||
+          !isUniqueColumn(targetData, column)
+        )
+    );
 
-        const targetMap = new Map(
-          targetData.map((row) => [row[keyColumn], row])
-        );
+    const duplicatePriority = duplicateCandidates.length
+      ? getKeyPriority(duplicateCandidates[0])
+      : 0;
 
-        const comparisonColumns = commonColumns.filter(
-          (column) => column !== keyColumn
-        );
+    const topDuplicateCandidates = duplicateCandidates.filter(
+      (column) => getKeyPriority(column) === duplicatePriority
+    );
 
-        for (const [key, sourceRow] of sourceMap) {
-          if (!targetMap.has(key)) {
-            missingInTarget.push({
-              key,
-              source: sourceRow,
-            });
-            continue;
-          }
+    const useDuplicateKey =
+      !useKey && topDuplicateCandidates.length === 1;
 
-          const targetRow = targetMap.get(key);
-          const differences = [];
+    const duplicateKeyColumn = useDuplicateKey
+      ? topDuplicateCandidates[0]
+      : null;
 
-          for (const column of comparisonColumns) {
-            if (sourceRow[column] !== targetRow[column]) {
-              differences.push({
-                column,
-                sourceValue: sourceRow[column],
-                targetValue: targetRow[column],
-              });
-            }
-          }
+    // STEP 7: Prepare result collections
 
-          if (differences.length) {
-            mismatchedRecords.push({
-              key,
-              differences,
-            });
-          } else {
-            matchedCount++;
-            matchedRecords.push({ key });
-          }
-        }
+    const matchedRecords = [];
+    const missingInTarget = [];
+    const extraInTarget = [];
+    const mismatchedRecords = [];
+    let matchedCount = 0;
+    const getRowSignature = (row) =>
+      JSON.stringify(commonColumns.map((column) => row[column]));
 
-        for (const [key, targetRow] of targetMap) {
-          if (!sourceMap.has(key)) {
-            extraInTarget.push({
-              key,
-              target: targetRow,
-            });
-          }
+    const getDifferences = (sourceRow, targetRow, columns) => {
+      const differences = [];
+
+      for (const column of columns) {
+        if (sourceRow[column] !== targetRow[column]) {
+          differences.push({
+            column,
+            sourceValue: sourceRow[column],
+            targetValue: targetRow[column],
+          });
         }
       }
 
-      // ==========================================
-      // MODE B: FULL-ROW RECONCILIATION
-      // ==========================================
+      return differences;
+    };
 
-      else {
-        // Compare all common column values.
-        // Count duplicate rows instead of rejecting them.
+    // MODE A: Unique key-based reconciliation
 
-        const getRowSignature = (row) =>
-          JSON.stringify(
-            commonColumns.map((column) => row[column])
-          );
+    if (useKey) {
+      const sourceMap = new Map(
+        sourceData.map((row) => [row[keyColumn], row])
+      );
 
-        const targetGroups = new Map();
+      const targetMap = new Map(
+        targetData.map((row) => [row[keyColumn], row])
+      );
 
-        for (const row of targetData) {
-          const signature = getRowSignature(row);
+      const comparisonColumns = commonColumns.filter(
+        (column) => column !== keyColumn
+      );
 
-          if (!targetGroups.has(signature)) {
-            targetGroups.set(signature, []);
-          }
-
-          targetGroups.get(signature).push(row);
+      for (const [key, sourceRow] of sourceMap) {
+        if (!targetMap.has(key)) {
+          missingInTarget.push({ key, source: sourceRow });
+          continue;
         }
 
-        for (const sourceRow of sourceData) {
-          const signature = getRowSignature(sourceRow);
-          const targetGroup = targetGroups.get(signature);
+        const targetRow = targetMap.get(key);
+        const differences = getDifferences(
+          sourceRow,
+          targetRow,
+          comparisonColumns
+        );
 
-          if (targetGroup && targetGroup.length > 0) {
-            const targetRow = targetGroup.shift();
+        if (differences.length) {
+          mismatchedRecords.push({
+            key,
+            source: sourceRow,
+            target: targetRow,
+            differences,
+          });
+        } else {
+          matchedCount++;
+
+          matchedRecords.push({
+            key,
+            source: sourceRow,
+            target: targetRow,
+          });
+        }
+      }
+
+      for (const [key, targetRow] of targetMap) {
+        if (!sourceMap.has(key)) {
+          extraInTarget.push({ key, target: targetRow });
+        }
+      }
+    }
+
+    // MODE B: Duplicate-key grouped reconciliation
+
+    else if (useDuplicateKey) {
+      const comparisonColumns = commonColumns.filter(
+        (column) => column !== duplicateKeyColumn
+      );
+
+      const sourceGroups = new Map();
+      const targetGroups = new Map();
+
+      const groupRows = (rows, groups) => {
+        for (const row of rows) {
+          const key = String(row[duplicateKeyColumn]).trim();
+
+          if (!groups.has(key)) groups.set(key, []);
+
+          groups.get(key).push(row);
+        }
+      };
+
+      groupRows(sourceData, sourceGroups);
+      groupRows(targetData, targetGroups);
+
+      const allKeys = new Set([
+        ...sourceGroups.keys(),
+        ...targetGroups.keys(),
+      ]);
+
+      for (const key of allKeys) {
+        const sourceRows = [...(sourceGroups.get(key) || [])];
+        const targetRows = [...(targetGroups.get(key) || [])];
+
+        const remainingTargets = [...targetRows];
+
+        // First match exact records within the same ID group.
+        for (const sourceRow of sourceRows) {
+          const signature = getRowSignature(sourceRow);
+
+          const targetIndex = remainingTargets.findIndex(
+            (targetRow) => getRowSignature(targetRow) === signature
+          );
+
+          if (targetIndex !== -1) {
+            const targetRow = remainingTargets.splice(targetIndex, 1)[0];
 
             matchedCount++;
 
             matchedRecords.push({
+              key,
               source: sourceRow,
               target: targetRow,
             });
           } else {
-            missingInTarget.push({
-              source: sourceRow,
-            });
+            // Keep unmatched source rows for the next comparison.
           }
         }
+        // Remove source rows already matched exactly.
+        const unmatchedSources = sourceRows.filter((sourceRow) => {
+          const signature = getRowSignature(sourceRow);
 
-        // Remaining target rows are extra records.
-        for (const targetGroup of targetGroups.values()) {
-          for (const targetRow of targetGroup) {
-            extraInTarget.push({
+          const exactCount = matchedRecords.filter(
+            (record) =>
+              record.key === key &&
+              getRowSignature(record.source) === signature
+          ).length;
+
+          const sourceCount = sourceRows.filter(
+            (row) => getRowSignature(row) === signature
+          ).length;
+
+          return exactCount < sourceCount;
+        });
+
+        // Pair remaining rows as candidate mismatches.
+        const pairCount = Math.min(
+          unmatchedSources.length,
+          remainingTargets.length
+        );
+
+        for (let index = 0; index < pairCount; index++) {
+          const sourceRow = unmatchedSources[index];
+          const targetRow = remainingTargets[index];
+
+          const differences = getDifferences(
+            sourceRow,
+            targetRow,
+            comparisonColumns
+          );
+
+          if (differences.length) {
+            mismatchedRecords.push({
+              key,
+              source: sourceRow,
+              target: targetRow,
+              differences,
+              matchConfidence: "CANDIDATE_BY_GROUP_ORDER",
+            });
+          } else {
+            matchedCount++;
+
+            matchedRecords.push({
+              key,
+              source: sourceRow,
               target: targetRow,
             });
           }
         }
+
+        // Unpaired source rows are missing in target.
+        for (const sourceRow of unmatchedSources.slice(pairCount)) {
+          missingInTarget.push({ key, source: sourceRow });
+        }
+
+        // Unpaired target rows are extra in target.
+        for (const targetRow of remainingTargets.slice(pairCount)) {
+          extraInTarget.push({ key, target: targetRow });
+        }
       }
+    }
+
+    // MODE C: Full-row fallback
+
+    else {
+      const targetGroups = new Map();
+
+      for (const row of targetData) {
+        const signature = getRowSignature(row);
+
+        if (!targetGroups.has(signature)) {
+          targetGroups.set(signature, []);
+        }
+
+        targetGroups.get(signature).push(row);
+      }
+
+      for (const sourceRow of sourceData) {
+        const signature = getRowSignature(sourceRow);
+        const targetGroup = targetGroups.get(signature);
+
+        if (targetGroup && targetGroup.length > 0) {
+          const targetRow = targetGroup.shift();
+
+          matchedCount++;
+
+          matchedRecords.push({
+            source: sourceRow,
+            target: targetRow,
+          });
+        } else {
+          missingInTarget.push({ source: sourceRow });
+        }
+      }
+
+      for (const targetGroup of targetGroups.values()) {
+        for (const targetRow of targetGroup) {
+          extraInTarget.push({ target: targetRow });
+        }
+      }
+    }
+
 
       // STEP 8: Compare schemas
       const missingColumnsInTarget = sourceHeaders.filter(
@@ -845,13 +977,19 @@ router.post(
         sourceFile: sourceFile.originalname,
         targetFile: targetFile.originalname,
 
-        keyColumn,
-        keyDetection: useKey ? "AUTOMATIC" : "NOT_AVAILABLE",
+       keyColumn: keyColumn || duplicateKeyColumn,
 
-        comparisonMode: useKey
-          ? "KEY_BASED"
-          : "FULL_ROW",
+keyDetection: useKey
+  ? "AUTOMATIC"
+  : useDuplicateKey
+    ? "AUTOMATIC_DUPLICATE_GROUPING"
+    : "NOT_AVAILABLE",
 
+comparisonMode: useKey
+  ? "KEY_BASED"
+  : useDuplicateKey
+    ? "DUPLICATE_KEY_GROUPED"
+    : "FULL_ROW",
         sourceRowCount: sourceData.length,
         targetRowCount: targetData.length,
 

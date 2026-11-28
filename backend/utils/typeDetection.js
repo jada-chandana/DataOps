@@ -111,7 +111,13 @@ export function detectValueType(value) {
   return "string";
 }
 
-export function inferColumnType(values) {
+export function inferColumnType(values, columnName = "") {
+  const identifierPattern =
+    /(^id$|_id$|id$|_id_|code$|key$|uuid$|identifier$)/i;
+
+  if (identifierPattern.test(String(columnName).trim())) {
+    return "string";
+  }
   const types = values
     .filter((value) => !isMissing(value))
     .map(detectValueType);

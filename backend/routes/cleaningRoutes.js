@@ -56,15 +56,29 @@ function parseCSV(buffer) {
   return { headers, rows };
 }
 
+
 function escapeCSV(value) {
   const text = String(value ?? "");
 
-  if (/[",\r\n]/.test(text)) {
-    return `"${text.replace(/"/g, '""')}"`;
+  // Protect spreadsheet formula injection.
+  // Preserve legitimate negative numeric values.
+  const isNegativeNumber =
+    /^[\t\r\n ]*-(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
+
+  const formulaLike =
+    /^[\t\r\n ]*[=+@]/.test(text) ||
+    (/^[\t\r\n ]*-/.test(text) && !isNegativeNumber);
+
+  const safeText = formulaLike ? `'${text}` : text;
+
+  // Escape CSV special characters.
+  if (/[",\r\n]/.test(safeText)) {
+    return `"${safeText.replace(/"/g, '""')}"`;
   }
 
-  return text;
+  return safeText;
 }
+
 
 function createCSV(headers, rows) {
   const allRows = [headers, ...rows];
@@ -156,40 +170,68 @@ function inferColumnType(rows, columnIndex) {
 
 // Handle missing values automatically by column type
 
+
 function handleMissingValues(buffer) {
   const { headers, rows: originalRows } = parseCSV(buffer);
 
   let changedCells = 0;
   const changes = [];
 
-  const columnTypes = headers.map((header, columnIndex) => {
-    const inferredType = inferColumnType(originalRows, columnIndex);
+  const identifierPattern =
+    /(^id$|_id$|id$|code$|key$|uuid$|identifier$)/i;
 
-    return {
-      columnName: header,
-      inferredType,
-      replacementValue:
-        inferredType === "integer" ? "0" : "Unknown",
-      missingCount: 0,
-    };
-  });
+ const columnTypes = headers.map((header, columnIndex) => {
+  const values = originalRows.map(
+    (row) => row[columnIndex] ?? ""
+  );
+
+  const inferredType = inferColumnType(values, header);
+
+  const identifierPattern =
+    /(^id$|_id$|_code$|_key$|_uuid$|_identifier$)/i;
+
+  const isIdentifier = identifierPattern.test(header.trim());
+
+  const requiresReview =
+    isIdentifier ||
+    inferredType === "integer" ||
+    inferredType === "number";
+
+  return {
+    columnName: header,
+    inferredType,
+    isIdentifier,
+    replacementValue: requiresReview ? "" : "Unknown",
+    missingCount: 0,
+    action: requiresReview
+      ? "REVIEW_REQUIRED"
+      : "REPLACE_WITH_UNKNOWN",
+  };
+});
 
   const cleanedRows = originalRows.map((row, rowIndex) => {
     return row.map((value, columnIndex) => {
       const originalValue = String(value ?? "");
 
       if (originalValue.trim() === "") {
+        const column = columnTypes[columnIndex];
+
+        // Never generate artificial IDs or numeric zero values.
+ const replacement =
+  column.isIdentifier ||
+  column.inferredType === "integer" ||
+  column.inferredType === "number"
+    ? ""
+    : "Unknown";
+
         changedCells++;
-
-        const replacement =
-          columnTypes[columnIndex].replacementValue;
-
-        columnTypes[columnIndex].missingCount++;
+        column.missingCount++;
 
         changes.push({
           rowNumber: rowIndex + 2,
           columnName: headers[columnIndex],
-          inferredType: columnTypes[columnIndex].inferredType,
+          inferredType: column.inferredType,
+          action: column.action,
           before: originalValue,
           after: replacement,
         });
@@ -210,6 +252,7 @@ function handleMissingValues(buffer) {
     changes,
   };
 }
+
 
 // ----------------------------------
 // FEATURE 3: DUPLICATE ROW DETECTION

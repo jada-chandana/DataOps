@@ -1,0 +1,14 @@
+**/node_modules/
+.env
+.env.*
+!.env.example
+**/__pycache__/
+**/*.py[cod]
+**/venv/
+**/.venv/
+etl-service/output/
+*.crc
+*.parquet
+dist/
+build/
+*.log
