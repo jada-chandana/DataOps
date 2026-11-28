@@ -1,6 +1,6 @@
 
 import React, { useState } from "react";
-import "./DataDrift.css";
+import "./Datadrift.css";
 
 // ----------------------------------
 // API CONFIGURATION FROM .env

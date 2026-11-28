@@ -1,6 +1,6 @@
 
 import { useState } from "react";
-import "./Cleaning.css";
+import "./cleaning.css";
 
 // ----------------------------------
 // API CONFIGURATION FROM .env
